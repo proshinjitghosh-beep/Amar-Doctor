@@ -6,12 +6,37 @@
   <div id="gate"></div>
 
   <div id="app" hidden>
+    <section class="sheet" id="nurseCard" style="margin-bottom:16px;border:1px solid var(--ln)">
+      <div class="sheet-b">
+        <div class="row" style="align-items:center;gap:12px">
+          <div style="font-size:30px" aria-hidden="true">🩺</div>
+          <div style="flex:1;min-width:0">
+            <b>AI Nurse · MEDICO RUTINE</b>
+            <div class="mu" id="nurseClock" style="font-size:12px"></div>
+          </div>
+          <span class="pill g" id="nurseStatus">সক্রিয়</span>
+        </div>
+        <p id="nurseMessage" style="margin:12px 0 4px;font-weight:600">আপনার ওষুধের সময়সূচি প্রস্তুত করুন।</p>
+        <div class="mu" id="nurseSub" style="font-size:13px">রিমাইন্ডার এই পেজ খোলা থাকলে কাজ করবে।</div>
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px">
+          <button class="btn" id="soundBtn" type="button">🔔 সাউন্ড ও নোটিফিকেশন চালু</button>
+          <button class="btn o" id="stopSoundBtn" type="button" hidden>অ্যালার্ম বন্ধ</button>
+        </div>
+        <div class="note" style="margin-top:8px">ডোজের সময় অ্যালার্ম বাজবে। উত্তর না দিলে ১০ মিনিট পর আবার মনে করাবে; ৩০ মিনিট পর মিসড ডোজ সতর্কতা দেখাবে। ব্রাউজার/পেজ বন্ধ থাকলে অ্যালার্ম চলবে না।</div>
+      </div>
+    </section>
     <div class="g3" id="stats" style="margin-bottom:16px"></div>
 
     <div class="sec"><span>০২</span><b>ডোজের সময়রেখা</b></div>
     <div class="sheet"><div class="sheet-b" id="timeline"></div></div>
 
-    <div class="sec"><span>০৩</span><b>অ্যালার্ম</b></div>
+    <div class="sec"><span>০৩</span><b>ওষুধের টাইমটেবিল</b></div>
+    <div class="sheet"><div class="sheet-b" id="nurseTimetable"></div></div>
+
+    <div class="sec"><span>০৪</span><b>ডোজের ইতিহাস ও চার্ট</b></div>
+    <div class="sheet"><div class="sheet-b" id="nurseHistory"></div></div>
+
+    <div class="sec"><span>০৫</span><b>অ্যালার্ম</b></div>
     <div class="sheet"><div class="sheet-b">
       <div class="row" style="align-items:center;gap:10px;flex-wrap:wrap">
         <button class="btn" id="alarmbtn">🔔 আলার্ম চালু করুন</button>
@@ -21,13 +46,13 @@
       <div id="inbox" style="margin-top:12px"></div>
     </div></div>
 
-    <div class="sec"><span>০৪</span><b>আমার ওষুধ</b></div>
+    <div class="sec"><span>০৬</span><b>আমার ওষুধ</b></div>
     <div class="g2" id="meds"></div>
 
-    <div class="sec"><span>০৫</span><b>অনুসরণ ও সাপ্লাই</b></div>
+    <div class="sec"><span>০৭</span><b>অনুসরণ ও সাপ্লাই</b></div>
     <div class="sheet"><div class="sheet-b" id="adherence"></div></div>
 
-    <div class="sec"><span>০৬</span><b>প্রেসক্রিপশন যোগ করুন</b></div>
+    <div class="sec"><span>০৮</span><b>প্রেসক্রিপশন যোগ করুন</b></div>
     <div class="sheet"><div class="sheet-b">
       <div class="drop" id="rxdrop" role="button" tabindex="0">
         <b>প্রেসক্রিপশনের ছবি বা PDF</b>
@@ -142,24 +167,125 @@ function renderInbox(){
 }
 
 /** Check the schedule for a dose that is due, and ring the alarm for it. */
+const NURSE_KEY='amar.nurse.alerts.v1';
+let nurseAlerts=(()=>{try{return JSON.parse(localStorage.getItem(NURSE_KEY)||'{}')}catch(e){return{}}})();
+let audioContext=null,ringInterval=null,ringUntil=0;
+const ALERT_REPEAT_MS=10*60*1000, MISSED_AFTER_MS=30*60*1000;
+
+function saveNurseAlerts(){try{localStorage.setItem(NURSE_KEY,JSON.stringify(nurseAlerts))}catch(e){}}
+function unlockNurseAudio(){
+  try{
+    const Ctx=window.AudioContext||window.webkitAudioContext;
+    if(!Ctx)return;
+    if(!audioContext)audioContext=new Ctx();
+    if(audioContext.state==='suspended')audioContext.resume();
+  }catch(e){}
+}
+function playNurseTone(){
+  if(!audioContext)return;
+  try{
+    const now=audioContext.currentTime;
+    [784,988,784,988].forEach((freq,i)=>{
+      const osc=audioContext.createOscillator(),gain=audioContext.createGain();
+      osc.type='sine';osc.frequency.value=freq;
+      gain.gain.setValueAtTime(.0001,now+i*.24);
+      gain.gain.exponentialRampToValueAtTime(.12,now+i*.24+.025);
+      gain.gain.exponentialRampToValueAtTime(.0001,now+i*.24+.19);
+      osc.connect(gain);gain.connect(audioContext.destination);
+      osc.start(now+i*.24);osc.stop(now+i*.24+.2);
+    });
+    if(navigator.vibrate)navigator.vibrate([250,120,250]);
+  }catch(e){}
+}
+function stopNurseAlarm(){
+  if(ringInterval)clearInterval(ringInterval);
+  ringInterval=null;ringUntil=0;
+  const b=$('#stopSoundBtn');if(b)b.hidden=true;
+}
+function startNurseAlarm(){
+  unlockNurseAudio();
+  ringUntil=Date.now()+2*60*1000;
+  playNurseTone();
+  if(!ringInterval)ringInterval=setInterval(()=>{
+    if(Date.now()>ringUntil){stopNurseAlarm();return}
+    playNurseTone();
+  },1800);
+  $('#stopSoundBtn').hidden=false;
+}
+function nurseNotify(title,body,tag){
+  try{
+    if(alarmState()==='on')new Notification(title,{body,tag,requireInteraction:true});
+  }catch(e){}
+}
+function renderNurseGuide(){
+  const now=new Date();
+  $('#nurseClock').textContent=now.toLocaleDateString('bn-BD',{weekday:'long',day:'numeric',month:'long'})+' · '+now.toLocaleTimeString('bn-BD',{hour:'numeric',minute:'2-digit'});
+  const pending=DOSES.filter(d=>d.status==='scheduled').sort((a,b)=>new Date(a.scheduledAt)-new Date(b.scheduledAt));
+  const due=pending.filter(d=>new Date(d.scheduledAt)<=now);
+  const next=pending.find(d=>new Date(d.scheduledAt)>now);
+  let message,sub;
+  if(!MEDS.length){message='স্বাগতম! প্রথম ওষুধটি যোগ করুন।';sub='ওষুধ যোগ করে সময়সূচি সেট করলে আমি মনে করিয়ে দেব।'}
+  else if(due.length){const d=due[0];message=`${d.medicineName||'ওষুধ'} খাওয়ার সময় হয়েছে।`;sub='নির্দেশনা অনুযায়ী ডোজটি নিন এবং “খেয়েছি” চাপুন।'}
+  else if(next){message=`পরবর্তী ওষুধ: ${next.medicineName||'ওষুধ'}।`;sub='সময়: '+bnDateTime(next.scheduledAt)+'.'}
+  else{message='আজকের জন্য কোনো বাকি ডোজ নেই।';sub='আপনার সময়সূচি দেখে নিন।'}
+  $('#nurseMessage').textContent=message;$('#nurseSub').textContent=sub;
+  $('#nurseStatus').textContent=alarmState()==='on'?'অ্যালার্ম চালু':'রিমাইন্ডার';
+}
+function renderNurseTimetable(){
+  const box=$('#nurseTimetable');
+  if(!DOSES.length){box.innerHTML=empty('কোনো সময়সূচি নেই','ওষুধ যোগ করলে টাইমটেবিল তৈরি হবে','◷');return}
+  const rows=DOSES.slice().sort((a,b)=>new Date(a.scheduledAt)-new Date(b.scheduledAt)).slice(0,35);
+  box.innerHTML=`<div class="lab">${rows.map(d=>{
+    const st=d.status==='taken'?'খাওয়া হয়েছে':d.status==='skipped'?'বাদ':d.status==='snoozed'?'স্নুজড':new Date(d.scheduledAt)<new Date()?'সময় পেরিয়েছে':'অপেক্ষমাণ';
+    return `<div class="lab-r"><div class="t">${esc(d.medicineName||'ওষুধ')}</div><div class="v">${esc(bnTime(d.scheduledAt))}</div><div class="x">${esc(bnDate(d.scheduledAt))} · ${st}</div></div>`;
+  }).join('')}</div>`;
+}
+function renderNurseHistory(){
+  const box=$('#nurseHistory');
+  const history=DOSES.filter(d=>d.status!=='scheduled').slice().sort((a,b)=>new Date(b.scheduledAt)-new Date(a.scheduledAt)).slice(0,12);
+  const counts={taken:0,skipped:0,snoozed:0,missed:0};
+  DOSES.forEach(d=>{
+    const status=d.status==='scheduled'&&new Date(d.scheduledAt)<new Date(Date.now()-MISSED_AFTER_MS)?'missed':d.status;
+    if(counts[status]!==undefined)counts[status]++;
+  });
+  const total=Object.values(counts).reduce((a,b)=>a+b,0)||1;
+  const labels=[['taken','খেয়েছি'],['skipped','বাদ'],['snoozed','স্নুজ'],['missed','মিসড']];
+  box.innerHTML=`<div class="g2">${labels.map(([k,l])=>`<div class="kv"><b class="fig">${counts[k]}</b><span>${l}</span></div>`).join('')}</div>
+    <div class="meter" style="display:flex;overflow:hidden;margin:12px 0">${labels.map(([k])=>counts[k]?`<i style="width:${counts[k]/total*100}%;background:${k==='taken'?'var(--g)':k==='missed'?'var(--r)':'var(--ln)'}"></i>`:'').join('')}</div>
+    ${history.length?`<div class="lab">${history.map(d=>`<div class="lab-r"><div class="t">${esc(d.medicineName||'ওষুধ')}</div><div class="v">${d.status==='taken'?'খাওয়া হয়েছে':d.status==='skipped'?'বাদ দেওয়া':d.status==='snoozed'?'স্নুজড':esc(d.status)}</div><div class="x">${esc(bnDateTime(d.scheduledAt))}</div></div>`).join('')}</div>`:'<p class="mu" style="font-size:13px;margin-top:12px">এখনো কোনো ডোজের ইতিহাস নেই।'}</p>`;
+}
+
+/** Reminder sound repeats every ten minutes while this page remains open.
+ * The server remains the source of truth for taken/skipped/snoozed status. */
 function checkAlarms(){
   const now=Date.now();
   for(const dose of DOSES){
     if(dose.status!=='scheduled')continue;
     const at=new Date(dose.scheduledAt).getTime();
-    if(at>now||at<now-15*60*1000)continue;
-    if(ALARMS.includes(dose.id))continue;
-    ALARMS.push(dose.id);
-    const shown=fireAlarm(dose);
-    if(!shown){
-      // No browser notification available - say it inside the page instead.
-      toast(`⏰ ${dose.medicineName||'ওষুধ'} — এখনই খান।`);
+    if(at>now)continue;
+    const key=String(dose.id),age=now-at;
+    const previous=nurseAlerts[key]||{};
+    if(age>=MISSED_AFTER_MS&&!previous.missed){
+      previous.missed=true;previous.last=now;nurseAlerts[key]=previous;saveNurseAlerts();
+      const text=`${dose.medicineName||'ওষুধ'}-এর ডোজটি ৩০ মিনিটেও নিশ্চিত করা হয়নি। ডাবল ডোজ নেবেন না; সন্দেহ হলে চিকিৎসকের পরামর্শ নিন।`;
+      toast('⚠️ '+text);nurseNotify('ডোজ মিসড সতর্কতা',text,`missed-${key}`);
+      continue;
+    }
+    if(age<MISSED_AFTER_MS&&(!previous.last||now-previous.last>=ALERT_REPEAT_MS)){
+      previous.last=now;nurseAlerts[key]=previous;saveNurseAlerts();
+      const text=`${dose.medicineName||'ওষুধ'}${dose.dosage?' · '+dose.dosage:''} — ওষুধ খাওয়ার সময় হয়েছে।`;
+      toast('⏰ '+text);nurseNotify('MEDICO RUTINE – ওষুধের সময়',text,`dose-${key}`);
+      if(localStorage.getItem('amar.nurse.sound.on')==='1')startNurseAlarm();
     }
   }
+  renderNurseGuide();
+  renderNurseHistory();
 }
 
 async function enableAlarms(){
-  if(!alarmSupported())return;
+  unlockNurseAudio();playNurseTone();
+  localStorage.setItem('amar.nurse.sound.on','1');
+  if(!alarmSupported()){toast('এই ব্রাউজারে নোটিফিকেশন সাপোর্ট নেই');return;}
   try{
     const permission=await Notification.requestPermission();
     if(permission==='granted'){
@@ -228,6 +354,7 @@ function renderTimeline(){
 async function mark(id,kind){
   try{
     await api('POST','/api/reminders/'+id+'/'+kind,kind==='snooze'?{minutes:30}:{});
+    nurseAlerts[String(id)]={last:Date.now(),missed:false};saveNurseAlerts();stopNurseAlarm();
     toast(kind==='taken'?'খাওয়া হয়েছে হিসেবে নোট করা হলো':kind==='skipped'?'বাদ দেওয়া হিসেবে নোট করা হলো':'৩০ মিনিট পরে স্নুজ হবে');
     await loadAll();
   }catch(error){toast(error.message)}
@@ -418,7 +545,7 @@ async function loadAll(){
   MEDS=meds.medications;DOSES=doses.reminders;
   INBOX=notes.notifications||[];
   renderStats();renderTimeline();renderMeds();renderInbox();
-  checkAlarms();
+  renderNurseGuide();renderNurseTimetable();renderNurseHistory();checkAlarms();
 }
 
 document.addEventListener('DOMContentLoaded',()=>{
@@ -454,6 +581,8 @@ H.ready(async()=>{
   renderAlarmState();
   const alarm=$('#alarmbtn');
   if(alarm)alarm.onclick=enableAlarms;
+  $('#soundBtn').onclick=enableAlarms;
+  $('#stopSoundBtn').onclick=stopNurseAlarm;
   try{await loadAll()}catch(error){toast(error.message)}
   await loadAdherence();
 
@@ -462,6 +591,7 @@ H.ready(async()=>{
    * loop on purpose: reading the reminders writes the dose rows to the
    * database, so polling every few seconds would hammer it for no gain.
    */
+  setInterval(()=>{checkAlarms();},30*1000);
   setInterval(()=>{loadAll().catch(()=>{});loadAdherence().catch(()=>{});},5*60*1000);
 });
 </script></body></html>
